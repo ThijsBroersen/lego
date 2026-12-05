@@ -54,6 +54,9 @@ lego run --dns exec -d '*.example.com' -d example.com
 
 The file name of the external program is specified in the environment variable `EXEC_PATH`.
 
+The external program inherits lego's environment (including `PATH`).
+If lego runs with a reduced `PATH`, use an absolute path in `EXEC_PATH`, a fixed interpreter shebang (not `#!/usr/bin/env bash`), and ensure any tools the script needs are on `PATH` or referenced by absolute path (for example via a wrapper script).
+
 When it is run by lego, three command-line parameters are passed to it:
 The action ("present" or "cleanup"), the fully-qualified domain name and the value for the record.
 

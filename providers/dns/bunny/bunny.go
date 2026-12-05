@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/go-acme/lego/v5/challenge"
@@ -26,6 +27,9 @@ const (
 
 	EnvAPIKey = envNamespace + "API_KEY"
 
+	EnvZoneID       = envNamespace + "ZONE_ID"
+	EnvZonesMapping = envNamespace + "ZONES_MAPPING"
+
 	EnvTTL                = envNamespace + "TTL"
 	EnvPropagationTimeout = envNamespace + "PROPAGATION_TIMEOUT"
 	EnvPollingInterval    = envNamespace + "POLLING_INTERVAL"
@@ -40,6 +44,9 @@ var _ challenge.ProviderTimeout = (*DNSProvider)(nil)
 type Config struct {
 	APIKey string
 
+	ZoneID       int64
+	ZonesMapping map[string]int64
+
 	PropagationTimeout time.Duration
 	PollingInterval    time.Duration
 	TTL                int
@@ -48,7 +55,7 @@ type Config struct {
 
 // NewDefaultConfig returns a default configuration for the DNSProvider.
 func NewDefaultConfig() *Config {
-	return &Config{
+	config := &Config{
 		TTL:                env.GetOrDefaultInt(EnvTTL, minTTL),
 		PropagationTimeout: env.GetOrDefaultSecond(EnvPropagationTimeout, 120*time.Second),
 		PollingInterval:    env.GetOrDefaultSecond(EnvPollingInterval, dns01.DefaultPollingInterval),
@@ -56,6 +63,14 @@ func NewDefaultConfig() *Config {
 			Timeout: env.GetOrDefaultSecond(EnvHTTPTimeout, 30*time.Second),
 		},
 	}
+
+	if zoneIDRaw := env.GetOrFile(EnvZoneID); zoneIDRaw != "" {
+		if zoneID, err := strconv.ParseInt(zoneIDRaw, 10, 64); err == nil {
+			config.ZoneID = zoneID
+		}
+	}
+
+	return config
 }
 
 // DNSProvider implements the challenge.Provider interface.
@@ -66,6 +81,9 @@ type DNSProvider struct {
 
 // NewDNSProvider returns a DNSProvider instance configured for bunny.
 // Credentials must be passed in the environment variable: BUNNY_API_KEY.
+//
+// If BUNNY_ZONE_ID or BUNNY_ZONES_MAPPING is set, zone discovery skips listing all DNS zones.
+// This is required for scoped API keys that only grant access to specific zones.
 func NewDNSProvider() (*DNSProvider, error) {
 	values, err := env.Get(EnvAPIKey)
 	if err != nil {
@@ -74,6 +92,25 @@ func NewDNSProvider() (*DNSProvider, error) {
 
 	config := NewDefaultConfig()
 	config.APIKey = values[EnvAPIKey]
+
+	mapping := env.GetOrDefaultString(EnvZonesMapping, "")
+	if mapping != "" {
+		pairs, err := env.ParsePairs(mapping)
+		if err != nil {
+			return nil, fmt.Errorf("bunny: zones mapping: %w", err)
+		}
+
+		config.ZonesMapping = make(map[string]int64, len(pairs))
+
+		for domain, idRaw := range pairs {
+			id, err := strconv.ParseInt(idRaw, 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("bunny: zones mapping: invalid zone ID for %q: %w", domain, err)
+			}
+
+			config.ZonesMapping[domain] = id
+		}
+	}
 
 	return NewDNSProviderConfig(config)
 }
@@ -180,17 +217,67 @@ func (d *DNSProvider) CleanUp(ctx context.Context, domain, token, keyAuth string
 }
 
 func (d *DNSProvider) findZone(ctx context.Context, authZone string) (*bunny.DNSZone, error) {
-	zones, err := d.client.DNSZone.List(ctx, nil)
-	if err != nil {
-		return nil, err
+	switch {
+	case len(d.config.ZonesMapping) > 0:
+		zoneID, ok := findZoneIDFromMapping(d.config.ZonesMapping, authZone)
+		if !ok {
+			return nil, fmt.Errorf("could not find DNSZone domain=%s", authZone)
+		}
+
+		return d.client.DNSZone.Get(ctx, zoneID)
+
+	case d.config.ZoneID != 0:
+		zone, err := d.client.DNSZone.Get(ctx, d.config.ZoneID)
+		if err != nil {
+			return nil, err
+		}
+
+		if !zoneMatches(zone, authZone) {
+			return nil, fmt.Errorf("could not find DNSZone domain=%s", authZone)
+		}
+
+		return zone, nil
+
+	default:
+		zones, err := d.client.DNSZone.List(ctx, nil)
+		if err != nil {
+			return nil, err
+		}
+
+		zone := findZone(zones, authZone)
+		if zone == nil {
+			return nil, fmt.Errorf("could not find DNSZone domain=%s", authZone)
+		}
+
+		return zone, nil
+	}
+}
+
+func zoneMatches(zone *bunny.DNSZone, authZone string) bool {
+	if zone == nil || zone.Domain == nil {
+		return false
 	}
 
-	zone := findZone(zones, authZone)
-	if zone == nil {
-		return nil, fmt.Errorf("could not find DNSZone domain=%s", authZone)
+	return slices.Contains(possibleDomains(authZone), ptr.Deref(zone.Domain))
+}
+
+func findZoneIDFromMapping(mapping map[string]int64, domain string) (int64, bool) {
+	var (
+		zoneID       int64
+		domainLength int
+		found        bool
+	)
+
+	for _, d := range possibleDomains(domain) {
+		id, ok := mapping[d]
+		if ok && domainLength < len(d) {
+			domainLength = len(d)
+			zoneID = id
+			found = true
+		}
 	}
 
-	return zone, nil
+	return zoneID, found
 }
 
 func findZone(zones *bunny.DNSZones, domain string) *bunny.DNSZone {

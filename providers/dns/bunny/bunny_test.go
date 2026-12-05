@@ -12,7 +12,7 @@ import (
 const envDomain = envNamespace + "DOMAIN"
 
 var envTest = tester.NewEnvTest(
-	EnvAPIKey).
+	EnvAPIKey, EnvZoneID, EnvZonesMapping).
 	WithDomain(envDomain)
 
 func TestNewDNSProvider(t *testing.T) {
@@ -126,6 +126,150 @@ func TestLiveCleanUp(t *testing.T) {
 
 	err = provider.CleanUp(t.Context(), envTest.GetDomain(), "", "123d==")
 	require.NoError(t, err)
+}
+
+func Test_findZoneIDFromMapping(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		desc     string
+		domain   string
+		mapping  map[string]int64
+		expected int64
+		found    bool
+	}{
+		{
+			desc:   "apex",
+			domain: "_acme-challenge.example.com",
+			mapping: map[string]int64{
+				"example.com": 10,
+			},
+			expected: 10,
+			found:    true,
+		},
+		{
+			desc:   "longest subdomain",
+			domain: "_acme-challenge.foo.bar.example.com",
+			mapping: map[string]int64{
+				"example.com":     1,
+				"bar.example.com": 2,
+			},
+			expected: 2,
+			found:    true,
+		},
+		{
+			desc:   "not found",
+			domain: "_acme-challenge.foo.example.com",
+			mapping: map[string]int64{
+				"example.org": 3,
+			},
+		},
+	}
+
+	for _, test := range testCases {
+		t.Run(test.desc, func(t *testing.T) {
+			t.Parallel()
+
+			zoneID, found := findZoneIDFromMapping(test.mapping, test.domain)
+
+			assert.Equal(t, test.found, found)
+			assert.Equal(t, test.expected, zoneID)
+		})
+	}
+}
+
+func Test_zoneMatches(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		desc     string
+		zone     *bunny.DNSZone
+		authZone string
+		expected bool
+	}{
+		{
+			desc:     "apex match",
+			zone:     &bunny.DNSZone{Domain: new("example.com")},
+			authZone: "_acme-challenge.foo.example.com",
+			expected: true,
+		},
+		{
+			desc:     "delegated zone match",
+			zone:     &bunny.DNSZone{Domain: new("bar.example.com")},
+			authZone: "_acme-challenge.foo.bar.example.com",
+			expected: true,
+		},
+		{
+			desc:     "no match",
+			zone:     &bunny.DNSZone{Domain: new("example.org")},
+			authZone: "_acme-challenge.foo.example.com",
+		},
+	}
+
+	for _, test := range testCases {
+		t.Run(test.desc, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, test.expected, zoneMatches(test.zone, test.authZone))
+		})
+	}
+}
+
+func TestNewDNSProvider_zonesMapping(t *testing.T) {
+	testCases := []struct {
+		desc     string
+		envVars  map[string]string
+		expected map[string]int64
+		err      string
+	}{
+		{
+			desc: "valid mapping",
+			envVars: map[string]string{
+				EnvAPIKey:       "123",
+				EnvZonesMapping: "example.com:42,bar.example.com:99",
+			},
+			expected: map[string]int64{
+				"example.com":     42,
+				"bar.example.com": 99,
+			},
+		},
+		{
+			desc: "invalid mapping",
+			envVars: map[string]string{
+				EnvAPIKey:       "123",
+				EnvZonesMapping: "example.com",
+			},
+			err: "bunny: zones mapping: incorrect pair: example.com",
+		},
+		{
+			desc: "invalid zone id",
+			envVars: map[string]string{
+				EnvAPIKey:       "123",
+				EnvZonesMapping: "example.com:not-a-number",
+			},
+			err: `bunny: zones mapping: invalid zone ID for "example.com": strconv.ParseInt: parsing "not-a-number": invalid syntax`,
+		},
+	}
+
+	for _, test := range testCases {
+		t.Run(test.desc, func(t *testing.T) {
+			defer envTest.RestoreEnv()
+
+			envTest.ClearEnv()
+			envTest.Apply(test.envVars)
+
+			p, err := NewDNSProvider()
+
+			if test.err != "" {
+				require.EqualError(t, err, test.err)
+				return
+			}
+
+			require.NoError(t, err)
+			require.NotNil(t, p)
+			assert.Equal(t, test.expected, p.config.ZonesMapping)
+		})
+	}
 }
 
 func Test_findZone(t *testing.T) {

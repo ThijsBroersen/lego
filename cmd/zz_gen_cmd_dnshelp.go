@@ -513,10 +513,17 @@ func displayDNSHelp(w io.Writer, name string) error {
 		ew.writeln()
 
 		ew.writeln(`Additional Configuration:`)
+		ew.writeln(`	- "Additional":	{{% notice note %}}
+Bunny [scoped AccessKeys](https://docs.bunny.net/docs/access-keys) that omit permission to list all DNS zones cannot use zone discovery via 'GET /dnszone'.
+Set 'BUNNY_ZONE_ID' for a single zone, or 'BUNNY_ZONES_MAPPING' when issuing certificates for multiple zones.
+{{% /notice %}}
+`)
 		ew.writeln(`	- "BUNNY_HTTP_TIMEOUT":	API request timeout in seconds (Default: 30)`)
 		ew.writeln(`	- "BUNNY_POLLING_INTERVAL":	Time between DNS propagation check in seconds (Default: 2)`)
 		ew.writeln(`	- "BUNNY_PROPAGATION_TIMEOUT":	Maximum waiting time for DNS propagation in seconds (Default: 120)`)
 		ew.writeln(`	- "BUNNY_TTL":	The TTL of the TXT record used for the DNS challenge in seconds (Default: 60)`)
+		ew.writeln(`	- "BUNNY_ZONES_MAPPING":	Mapping of zone names to numeric zone IDs (e.g. 'example.com:12345,foo.example.com:67890'). Skips listing all zones.`)
+		ew.writeln(`	- "BUNNY_ZONE_ID":	Numeric DNS zone ID. Skips listing all zones; use with scoped API keys limited to one zone.`)
 
 		ew.writeln()
 		ew.writeln(`More information: https://go-acme.github.io/lego/dns/bunny`)
